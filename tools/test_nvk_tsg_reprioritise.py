@@ -16,6 +16,13 @@ def arm(name, ok, detail=''):
     if not ok: fails.append(name)
 
 # ---- 1. unset default ---------------------------------------------------------------------------------------------------
+for filename in ("nvkmd_nvrm.h", "nvkmd_nvrm_ctx.c"):
+    start = next(i for i, line in enumerate(patch) if line.startswith("diff ") and f"/{filename} " in line)
+    hunk = next(i for i in range(start, len(patch)) if patch[i].startswith("@@"))
+    end = next(i for i in range(hunk + 1, len(patch)) if patch[i].startswith("diff "))
+    declared = int(re.fullmatch(r"@@ -0,0 \+1,(\d+) @@", patch[hunk]).group(1))
+    arm(f"{filename} is fully included in its patch hunk", declared == end - hunk - 1)
+
 cond = [l for l in patch if 'qidx == 0 && hie' in l]
 arm('the interleave condition appears exactly once', len(cond) == 1, str(cond))
 arm('the condition requires the variable to be set (hie non-NULL) and 0 or 1',

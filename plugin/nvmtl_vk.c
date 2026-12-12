@@ -1062,12 +1062,12 @@ static void nvmtl_live_start(const char *raise_sw, const char *lower_sw, int is_
     extern int nvmtl_game_active(void);
     if (g_live.started || !pnvk_reprio || (!raise_sw && !lower_sw) || pinned) return;
     g_live.started = 1; g_live.raise_sw = raise_sw; g_live.lower_sw = lower_sw; g_live.is_game = is_game; g_live.pinned = pinned;
-    nvmtl_live_evaluate(nvmtl_game_active());       // a game already active when this client starts: the creation-time knobs cover
-                                                    // new groups, this covers the case where the state is read after they were made
-    notify_register_dispatch("com.nullmoth.gamemode.active", &g_live.token, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(int t) {
+    dispatch_queue_t queue = dispatch_queue_create("com.nullmoth.gamemode.gpu", DISPATCH_QUEUE_SERIAL);
+    notify_register_dispatch("com.nullmoth.gamemode.active", &g_live.token, queue, ^(int t) {
         uint64_t st = 0;
         if (notify_get_state(t, &st) == NOTIFY_STATUS_OK) nvmtl_live_evaluate(st == 1);
     });
+    dispatch_async(queue, ^{ nvmtl_live_evaluate(nvmtl_game_active()); });
 }
 static int g_qsparse, g_sparse;
 static int g_extfd;
@@ -1759,14 +1759,17 @@ static int nvmtl_vk_initialize(void)
       g_live_pre.raise_sw = gm_raise; g_live_pre.lower_sw = gm_lower;
       g_live_pre.is_game = (gm_raise || gm_lower) ? nvmtl_process_is_game() : 0;
       g_live_pre.pinned = getenv("NVRM_TSG_Q0_HIGH") != NULL || getenv("NVRM_TSG_TIMESLICE_US") != NULL;   // the user's own value wins
-      struct nvmtl_game_priority gp = nvmtl_game_priority_decide(gm_raise, gm_raise ? nvmtl_process_is_game() : 0, getenv("NVMTL_GAME_TIMESLICE_US"));
-      nvmtl_game_priority_apply(&gp);
-      { extern int nvmtl_game_active(void); extern const char *nvmtl_process_exe_path(void);
-        struct nvmtl_bg_priority bg = nvmtl_bg_priority_decide(gm_lower, gm_raise && nvmtl_process_is_game(),
-                                                               gm_lower ? nvmtl_game_active() : 0, nvmtl_process_exe_path(), getenv("NVMTL_GAME_BACKGROUND_TIMESLICE_US"));
-        nvmtl_bg_priority_apply(&bg);
-        if (bg.apply) nvlog("vk: a game is active: this client lowers its own channel group (interleave LOW, timeslice %lu us)", bg.timeslice_us); }
-      if (gp.apply) nvlog("vk: Game Mode GPU priority: interleave HIGH, timeslice %lu us for this process", gp.timeslice_us); }
+      if (!pnvk_reprio) {
+        struct nvmtl_game_priority gp = nvmtl_game_priority_decide(gm_raise, g_live_pre.is_game, getenv("NVMTL_GAME_TIMESLICE_US"));
+        nvmtl_game_priority_apply(&gp);
+        { extern int nvmtl_game_active(void); extern const char *nvmtl_process_exe_path(void);
+          struct nvmtl_bg_priority bg = nvmtl_bg_priority_decide(gm_lower, g_live_pre.is_game,
+                                                                 gm_lower ? nvmtl_game_active() : 0, nvmtl_process_exe_path(), getenv("NVMTL_GAME_BACKGROUND_TIMESLICE_US"));
+          nvmtl_bg_priority_apply(&bg);
+          if (bg.apply) nvlog("vk: a game is active: this client lowers its own channel group (interleave LOW, timeslice %lu us)", bg.timeslice_us); }
+        if (gp.apply) nvlog("vk: Game Mode GPU priority: interleave HIGH, timeslice %lu us for this process", gp.timeslice_us);
+      }
+    }
     VKCK(pvkCreateDevice(g_pdev, &dci, NULL, &g_dev), "vkCreateDevice");
     nvmtl_live_start(g_live_pre.raise_sw, g_live_pre.lower_sw, g_live_pre.is_game, g_live_pre.pinned);
     DEVICE_FNS(LOAD_D)

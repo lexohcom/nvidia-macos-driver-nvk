@@ -83,7 +83,6 @@ NOT_TAKEN = {
     "test_nv_rtd3_refusal.py": "upstream test of a differing fork implementation (docs/FORK-MERGE-NOTES.md, upstream 3.2 integration); test_nv_rtd3_policy.py covers the fork's",
     "test_nvaccel_log_volume.py": "upstream fix not ported to the fork (NVAccel verbose-only log lines)",
     "test_nvencvt_selection.py": "upstream libnvencvt selection; the fork scopes it with nvmtl_nvencvt_scope",
-    "test_nvk_tsg_reprioritise.py": "upstream fix not ported to the fork (Game Mode live TSG re-prioritisation)",
     "test_nvrmfb_log_volume.py": "upstream fix not ported to the fork (nvfblog verbose-only log lines)",
     "test_nvrmfb_rotate_180.py": "upstream test of a differing fork implementation (docs/FORK-MERGE-NOTES.md, upstream 3.2 integration)",
     "test_off_bar.py": "upstream nvoffbar opt-in, not wired in the fork",

@@ -9376,6 +9376,10 @@ diff -ruN a/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm.h b/src/nouveau/vulkan/nvkm
 +   /* b81 610 recipe: the TSG and SYNC ctxshare this channel lives in (0 = bare channel, the b80 shape), the zcull
 +    * context buffer bound to it, and whether it is a copy-engine-only channel (the upload queue, 610's COPY4). */
 +   NvHandle hTsg, hCtxShare;
++   struct nvkmd_nvrm_exec_ctx *tsg_next;
++   uint32_t tsg_original_level;
++   uint64_t tsg_original_slice;
++   bool tsg_level_changed, tsg_slice_changed;
 +   struct nvkmd_mem *zcull;
 +   bool ceOnly;
 +   struct {
@@ -9561,6 +9565,7 @@ diff -ruN a/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_ctx.c b/src/nouveau/vulkan/
 +#include "ctrl/ctrlc36f.h" // NVC36F_CTRL_CMD_INTERNAL_GPFIFO_GET_WORK_SUBMIT_TOKEN
 +#include "ctrl/ctrl906f.h" // NV906F_CTRL_CMD_GET_MMU_FAULT_INFO (the fault address on a flush timeout)
 +#include "class/cla06c.h"   // b81: KEPLER_CHANNEL_GROUP_A (the TSG)
++#include "ctrl/ctrla06c.h"
 +#include "class/cl9067.h"   // b81: FERMI_CONTEXT_SHARE_A
 +#include "ctrl/ctrl0090.h"  // b81: NV0090_CTRL_CMD_SET_LG_SECTOR_PROMOTION
 +#include "util/os_time.h" // G-SUB: vk_sync absolute timeouts are on os_time_get_nano
@@ -9989,6 +9994,110 @@ diff -ruN a/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_ctx.c b/src/nouveau/vulkan/
 +   }
 +}
 +
++static pthread_mutex_t nvrm_tsg_lock = PTHREAD_MUTEX_INITIALIZER;
++static struct nvkmd_nvrm_exec_ctx *nvrm_tsg_contexts;
++static int nvrm_tsg_level = -1;
++static unsigned long nvrm_tsg_slice;
++
++static int
++nvrm_tsg_update(struct nvkmd_nvrm_exec_ctx *ctx, int level, unsigned long timeslice_us)
++{
++   struct nvkmd_nvrm_dev *dev = nvkmd_nvrm_dev(ctx->base.dev);
++   struct NvRmApi rm;
++   nvkmd_nvrm_dev_api_ctl(nvkmd_nvrm_pdev(dev->base.pdev), &rm);
++   NVA06C_CTRL_INTERLEAVE_LEVEL_PARAMS lv;
++   NVA06C_CTRL_TIMESLICE_PARAMS ts;
++   bool changed = false, restore_failed = false;
++
++   if (level < 0) {
++      lv.tsgInterleaveLevel = ctx->tsg_original_level;
++      ts.timesliceUs = ctx->tsg_original_slice;
++      if (ctx->tsg_level_changed) {
++         if (nvRmApiControl(&rm, ctx->hTsg, NVA06C_CTRL_CMD_SET_INTERLEAVE_LEVEL, &lv, sizeof lv) == NV_OK)
++            changed = true, ctx->tsg_level_changed = false;
++         else
++            restore_failed = true;
++      }
++      if (ctx->tsg_slice_changed) {
++         if (nvRmApiControl(&rm, ctx->hTsg, NVA06C_CTRL_CMD_SET_TIMESLICE, &ts, sizeof ts) == NV_OK)
++            changed = true, ctx->tsg_slice_changed = false;
++         else
++            restore_failed = true;
++      }
++      return restore_failed ? -1 : changed;
++   }
++
++   if (ctx->tsg_level_changed ||
++       nvRmApiControl(&rm, ctx->hTsg, NVA06C_CTRL_CMD_GET_INTERLEAVE_LEVEL, &lv, sizeof lv) == NV_OK) {
++      if (!ctx->tsg_level_changed)
++         ctx->tsg_original_level = lv.tsgInterleaveLevel;
++      lv.tsgInterleaveLevel = level;
++      if (nvRmApiControl(&rm, ctx->hTsg, NVA06C_CTRL_CMD_SET_INTERLEAVE_LEVEL, &lv, sizeof lv) == NV_OK)
++         changed = ctx->tsg_level_changed = true;
++   }
++   if (timeslice_us && (ctx->tsg_slice_changed ||
++       nvRmApiControl(&rm, ctx->hTsg, NVA06C_CTRL_CMD_GET_TIMESLICE, &ts, sizeof ts) == NV_OK)) {
++      if (!ctx->tsg_slice_changed)
++         ctx->tsg_original_slice = ts.timesliceUs;
++      ts.timesliceUs = timeslice_us;
++      if (nvRmApiControl(&rm, ctx->hTsg, NVA06C_CTRL_CMD_SET_TIMESLICE, &ts, sizeof ts) == NV_OK)
++         changed = ctx->tsg_slice_changed = true;
++   }
++   return changed;
++}
++
++static void
++nvrm_tsg_register(struct nvkmd_nvrm_exec_ctx *ctx)
++{
++   if (!ctx->hTsg || ctx->ceOnly)
++      return;
++   pthread_mutex_lock(&nvrm_tsg_lock);
++   ctx->tsg_next = nvrm_tsg_contexts;
++   nvrm_tsg_contexts = ctx;
++   if (nvrm_tsg_level >= 0)
++      (void)nvrm_tsg_update(ctx, nvrm_tsg_level, nvrm_tsg_slice);
++   pthread_mutex_unlock(&nvrm_tsg_lock);
++}
++
++static void
++nvrm_tsg_unregister(struct nvkmd_nvrm_exec_ctx *ctx)
++{
++   if (!ctx->hTsg || ctx->ceOnly)
++      return;
++   pthread_mutex_lock(&nvrm_tsg_lock);
++   for (struct nvkmd_nvrm_exec_ctx **node = &nvrm_tsg_contexts; *node; node = &(*node)->tsg_next) {
++      if (*node == ctx) {
++         *node = ctx->tsg_next;
++         break;
++      }
++   }
++   pthread_mutex_unlock(&nvrm_tsg_lock);
++}
++
++__attribute__((visibility("default"))) int nvmtl_nvk_tsg_reprioritise_v1(int interleave_level, unsigned long timeslice_us);
++int
++nvmtl_nvk_tsg_reprioritise_v1(int interleave_level, unsigned long timeslice_us)
++{
++   if (interleave_level < -1 || interleave_level > NVA06C_CTRL_INTERLEAVE_LEVEL_HIGH ||
++       timeslice_us > 1000000UL)
++      return -1;
++
++   int changed = 0;
++   bool restore_failed = false;
++   pthread_mutex_lock(&nvrm_tsg_lock);
++   nvrm_tsg_level = interleave_level;
++   nvrm_tsg_slice = timeslice_us;
++   for (struct nvkmd_nvrm_exec_ctx *ctx = nvrm_tsg_contexts; ctx; ctx = ctx->tsg_next) {
++      const int result = nvrm_tsg_update(ctx, interleave_level, timeslice_us);
++      if (result < 0)
++         restore_failed = true;
++      else
++         changed += result;
++   }
++   pthread_mutex_unlock(&nvrm_tsg_lock);
++   return restore_failed ? -1 : changed;
++}
++
 +static void
 +nvrm_gsub_register(struct nvkmd_nvrm_exec_ctx *ctx)
 +{
@@ -10232,10 +10341,13 @@ diff -ruN a/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_ctx.c b/src/nouveau/vulkan/
 +                  NV_STATUS r = nvRmApiControl(&rm, ctx->hTsg, 0xa06c0103 /* NVA06C_CTRL_CMD_SET_TIMESLICE */, &tsp, sizeof tsp);
 +                  fprintf(stderr, "nvrm: tsgsched TSG 0x%x (gfx queue %d) timeslice %llu us -> 0x%x\n", (unsigned)ctx->hTsg, qidx, (unsigned long long)tsp.timesliceUs, (unsigned)r);
 +               }
-+               if (qidx == 0 && hie && hie[0] == '1') {
-+                  NvU32 lv = 2; /* NVA06C_CTRL_INTERLEAVE_LEVEL_HIGH */
-+                  NV_STATUS r = nvRmApiControl(&rm, ctx->hTsg, 0xa06c0107 /* NVA06C_CTRL_CMD_SET_INTERLEAVE_LEVEL */, &lv, sizeof lv);
-+                  fprintf(stderr, "nvrm: tsgsched TSG 0x%x (gfx queue 0) interleave HIGH -> 0x%x\n", (unsigned)ctx->hTsg, (unsigned)r);
++               if (qidx == 0 && hie && (hie[0] == '1' || hie[0] == '0')) {
++                  NVA06C_CTRL_INTERLEAVE_LEVEL_PARAMS lv = {
++                     .tsgInterleaveLevel = hie[0] == '1' ? NVA06C_CTRL_INTERLEAVE_LEVEL_HIGH : NVA06C_CTRL_INTERLEAVE_LEVEL_LOW,
++                  };
++                  NV_STATUS r = nvRmApiControl(&rm, ctx->hTsg, NVA06C_CTRL_CMD_SET_INTERLEAVE_LEVEL, &lv, sizeof lv);
++                  fprintf(stderr, "nvrm: tsgsched TSG 0x%x (gfx queue 0) interleave %s -> 0x%x\n",
++                          (unsigned)ctx->hTsg, hie[0] == '1' ? "HIGH" : "LOW", (unsigned)r);
 +               }
 +            }
 +         } else {
@@ -10453,6 +10565,7 @@ diff -ruN a/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_ctx.c b/src/nouveau/vulkan/
 +    * hEvent 0 here, which the teardown below already tolerates. */
 +
 +   nv_push_init(&ctx->push, ctx->cmdBuf->map, 0x10000 / 4, BITFIELD_BIT(SUBC_NV9097));
++   nvrm_tsg_register(ctx);
 +   nvrm_gsub_register(ctx);   // G-SUB (b79): a ring slot push + a channel slot, when NVRM_ASYNC is on
 +
 +   *ctx_out = &ctx->base;
@@ -10632,6 +10745,7 @@ diff -ruN a/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_ctx.c b/src/nouveau/vulkan/
 +   struct NvRmApi rm;
 +   nvkmd_nvrm_dev_api_ctl(pdev, &rm);
 +
++   nvrm_tsg_unregister(ctx);
 +   nvrm_gsub_unregister(ctx);   // G-SUB (b79): idle, then retire the channel slot and run what it deferred
 +   nvRmApiFree(&rm, ctx->hEvent);
 +   if (ctx->osEvent >= 0)

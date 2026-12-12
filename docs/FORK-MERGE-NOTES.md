@@ -124,8 +124,7 @@ or unported implementation, as "not taken" with its reason (`NOT_TAKEN`). Tests 
 need build inputs are listed in `NEEDS_INPUT`. On 2026-12-07 the user chose not to
 port the remaining upstream fixes behind `NOT_TAKEN`: start-up policy wiring, the
 WindowServer restart-loop guard, BAR recovery, small-BAR1 size classes, refresh-rate
-timing priority, log-volume gating, warning ceilings, host-page leases and Game Mode
-TSG re-prioritisation. Remove an entry when its implementation is adopted.
+timing priority, log-volume gating, warning ceilings and host-page leases. Remove an entry when its implementation is adopted.
 
 Host validation: all components built with zero warnings, NVK exports matched the
 pre-merge renderer and both modeset ABI markers remained. The full suite had no new

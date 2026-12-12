@@ -31,10 +31,9 @@ arm("'0' is the new LOW", new('0', 0) == 0 and not old('0', 0))
 arm('other queues are never touched', all(new(h, q) is None for h in ('0', '1') for q in (-1, 1, 2)))
 
 # ---- 2. the hook, compiled against a fake RM -----------------------------------------------------------------------------
-start = next(i for i, l in enumerate(patch) if 'nvmtl_tsg_saved[NVRM_CTX_MAX]' in l)
-while not patch[start].startswith('+static struct {'): start -= 1
-fn_end = next(i for i in range(start, len(patch)) if patch[i] == '+}' and 'return changed' in patch[i - 1])
-hook = '\n'.join(l[1:] for l in patch[start:fn_end + 1])
+start = next(i for i, line in enumerate(patch) if line.startswith('+static pthread_mutex_t nvrm_tsg_lock'))
+fn_end = next(i for i in range(start, len(patch)) if '+nvrm_gsub_register(' in patch[i]) - 3
+hook = '\n'.join(line[1:] for line in patch[start:fn_end + 1])
 arm('the hook is exported with default visibility and a prior declaration',
     'visibility("default"))) int nvmtl_nvk_tsg_reprioritise_v1(int interleave_level, unsigned long timeslice_us);' in hook)
 harness = r'''
@@ -45,30 +44,38 @@ harness = r'''
 #include <pthread.h>
 typedef uint32_t NvU32; typedef uint64_t NvU64; typedef uint32_t NvHandle; typedef uint32_t NV_STATUS;
 #define NV_OK 0
-#define NVRM_CTX_MAX 32
+#define NVA06C_CTRL_INTERLEAVE_LEVEL_HIGH 2
+#define NVA06C_CTRL_CMD_SET_INTERLEAVE_LEVEL 0xa06c0107
+#define NVA06C_CTRL_CMD_GET_INTERLEAVE_LEVEL 0xa06c0108
+#define NVA06C_CTRL_CMD_SET_TIMESLICE 0xa06c0103
+#define NVA06C_CTRL_CMD_GET_TIMESLICE 0xa06c0104
+typedef struct { NvU32 tsgInterleaveLevel; } NVA06C_CTRL_INTERLEAVE_LEVEL_PARAMS;
+typedef struct { NvU64 timesliceUs; } NVA06C_CTRL_TIMESLICE_PARAMS;
 struct NvRmApi { int x; };
 struct nvkmd_dev { int id; };
 struct nvkmd_pdev { int id; };
 struct base_t { struct nvkmd_dev *dev; };
-struct nvkmd_nvrm_exec_ctx { struct base_t base; NvHandle hTsg; bool ceOnly; };
+struct nvkmd_nvrm_exec_ctx {
+   struct base_t base; NvHandle hTsg; bool ceOnly;
+   struct nvkmd_nvrm_exec_ctx *tsg_next;
+   uint32_t tsg_original_level; uint64_t tsg_original_slice;
+   bool tsg_level_changed, tsg_slice_changed;
+};
 struct nvkmd_nvrm_dev { struct { struct nvkmd_pdev *pdev; } base; };
 struct nvkmd_nvrm_pdev { int x; };
-struct nvkmd_nvrm_slot { struct nvkmd_nvrm_exec_ctx *ctx; };
-struct nvkmd_nvrm_slot nvkmd_nvrm_slots[NVRM_CTX_MAX];
-pthread_mutex_t nvkmd_nvrm_gsub_mtx = PTHREAD_MUTEX_INITIALIZER;
 static struct nvkmd_nvrm_dev g_dev; static struct nvkmd_nvrm_pdev g_pdev;
 static struct nvkmd_nvrm_dev *nvkmd_nvrm_dev(struct nvkmd_dev *d) { (void)d; return &g_dev; }
 static struct nvkmd_nvrm_pdev *nvkmd_nvrm_pdev(struct nvkmd_pdev *p) { (void)p; return &g_pdev; }
 static void nvkmd_nvrm_dev_api_ctl(struct nvkmd_nvrm_pdev *p, struct NvRmApi *rm) { (void)p; rm->x = 1; }
 
 /* fake RM: per handle interleave + timeslice, and a switch that makes SET fail */
-static NvU32 rm_level[64]; static NvU64 rm_slice[64]; static int rm_fail_set, rm_calls;
+static NvU32 rm_level[64]; static NvU64 rm_slice[64]; static int rm_fail_set, rm_fail_slice, rm_calls;
 static NV_STATUS nvRmApiControl(struct NvRmApi *rm, NvHandle h, NvU32 cmd, void *p, NvU32 sz) {
    (void)rm; (void)sz; rm_calls++;
    switch (cmd) {
    case 0xa06c0107: if (rm_fail_set) return 0x55; rm_level[h] = *(NvU32 *)p; return NV_OK;
    case 0xa06c0108: *(NvU32 *)p = rm_level[h]; return NV_OK;
-   case 0xa06c0103: if (rm_fail_set) return 0x55; rm_slice[h] = *(NvU64 *)p; return NV_OK;
+   case 0xa06c0103: if (rm_fail_set || rm_fail_slice) return 0x55; rm_slice[h] = *(NvU64 *)p; return NV_OK;
    case 0xa06c0104: *(NvU64 *)p = rm_slice[h]; return NV_OK;
    }
    return 0xff;
@@ -77,9 +84,9 @@ HOOK_HERE
 
 static int fails;
 #define ARM(n, c) do { int ok_ = !!(c); printf("%s %s\n", ok_ ? "ok  " : "FAIL", n); if (!ok_) fails++; } while (0)
-static struct nvkmd_nvrm_exec_ctx A = { {0}, 5, false }, B = { {0}, 6, false }, CE = { {0}, 7, true }, BARE = { {0}, 0, false };
+static struct nvkmd_nvrm_exec_ctx A = { .hTsg = 5 }, B = { .hTsg = 6 }, CE = { .hTsg = 7, .ceOnly = true }, BARE = {0};
 int main(void) {
-   nvkmd_nvrm_slots[0].ctx = &A; nvkmd_nvrm_slots[1].ctx = &B; nvkmd_nvrm_slots[2].ctx = &CE; nvkmd_nvrm_slots[3].ctx = &BARE;
+   nvrm_tsg_register(&A); nvrm_tsg_register(&B); nvrm_tsg_register(&CE); nvrm_tsg_register(&BARE);
    rm_level[5] = 1; rm_slice[5] = 2000; rm_level[6] = 1; rm_slice[6] = 3000; rm_level[7] = 1;
    ARM("nothing recorded: restore changes nothing and makes no RM call", nvmtl_nvk_tsg_reprioritise_v1(-1, 0) == 0 && rm_calls == 0);
    ARM("level 3 is refused", nvmtl_nvk_tsg_reprioritise_v1(3, 0) == -1);
@@ -94,9 +101,20 @@ int main(void) {
    rm_fail_set = 1;
    ARM("a failing RM call is not counted as changed", nvmtl_nvk_tsg_reprioritise_v1(2, 0) == 0);
    rm_fail_set = 0;
-   ARM("a group replaced in its slot is recorded afresh", (A.hTsg = 9, rm_level[9] = 0, rm_slice[9] = 500, nvmtl_nvk_tsg_reprioritise_v1(2, 0) == 2) && (nvmtl_nvk_tsg_reprioritise_v1(-1, 0) == 2) && rm_level[9] == 0 && rm_slice[9] == 500);
-   ARM("an empty registry changes nothing", (memset(nvkmd_nvrm_slots, 0, sizeof nvkmd_nvrm_slots), nvmtl_nvk_tsg_reprioritise_v1(2, 0) == 0));
-   return fails ? 1 : 0;
+   nvrm_tsg_unregister(&A);
+   struct nvkmd_nvrm_exec_ctx C = { .hTsg = 9 };
+   rm_level[9] = 0; rm_slice[9] = 500;
+   nvrm_tsg_register(&C);
+   ARM("a newly created group follows active Game Mode", rm_level[9] == 2 && rm_slice[9] == 500);
+   ARM("the retired group was not touched", rm_level[5] == 1 && rm_slice[5] == 2000);
+   ARM("switch LOW and save each group's defaults", nvmtl_nvk_tsg_reprioritise_v1(0, 1000) == 2);
+   rm_fail_slice = 1;
+   ARM("partial restore keeps the failed part outstanding", nvmtl_nvk_tsg_reprioritise_v1(-1, 0) < 0 && rm_slice[9] == 1000);
+   rm_fail_slice = 0;
+   ARM("retry restores only the outstanding timeslices", nvmtl_nvk_tsg_reprioritise_v1(-1, 0) == 2 && rm_level[9] == 0 && rm_slice[9] == 500 && rm_level[6] == 1 && rm_slice[6] == 3000);
+   nvrm_tsg_unregister(&B); nvrm_tsg_unregister(&C);
+   ARM("an empty registry changes nothing", nvmtl_nvk_tsg_reprioritise_v1(2, 0) == 0);
+       return fails ? 1 : 0;
 }
 '''.replace('HOOK_HERE', hook)
 with tempfile.TemporaryDirectory() as d:

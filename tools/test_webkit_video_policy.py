@@ -57,7 +57,8 @@ int main(int argc,char **argv) { @autoreleasepool {
  id filterMode=feature(@"GraphicsContextFiltersEnabled");
  id vp9Mode=feature(@"SWVPDecodersAlwaysEnabled");
  id protectedMode=feature(@"VideoRendererUseDecompressionSessionForProtected");
- assert(mode&&filterMode&&vp9Mode&&protectedMode);
+ assert(mode&&filterMode&&vp9Mode);
+ if(!protectedMode) puts("SKIP: protected-decompression feature absent on this WebKit");
  WKWebViewConfiguration *before=[WKWebViewConfiguration new];
  BOOL nativeVideo=enabled(before.preferences,mode),nativeFilters=enabled(before.preferences,filterMode),nativeVp9=enabled(before.preferences,vp9Mode);
  NSArray *unchangedKeys=@[@"UseGPUProcessForWebGLEnabled",@"UseGPUProcessForCanvasRenderingEnabled",@"UseGPUProcessForDOMRenderingEnabled",@"WebGLEnabled",@"AcceleratedFiltersEnabled"];
@@ -66,7 +67,7 @@ int main(int argc,char **argv) { @autoreleasepool {
  set(before.preferences,mode,NO);
  set(before.preferences,filterMode,YES);
  set(before.preferences,vp9Mode,NO);
- BOOL originalProtected=enabled(before.preferences,protectedMode);
+ BOOL originalProtected=protectedMode ? enabled(before.preferences,protectedMode) : NO;
  before.preferences.minimumFontSize=17;
  WKWebView *view=[[WKWebView alloc]initWithFrame:NSMakeRect(0,0,320,200) configuration:before];
  NSWindow *window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,320,200) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
@@ -98,7 +99,7 @@ int main(int argc,char **argv) { @autoreleasepool {
  assert(enabled(before.preferences,vp9Mode)==vp9);
  assert(enabled(view.configuration.preferences,vp9Mode)==vp9);
  assert(before.preferences==view.configuration.preferences);
- assert(enabled(before.preferences,protectedMode)==originalProtected);
+ if(protectedMode) assert(enabled(before.preferences,protectedMode)==originalProtected);
  assert(before.preferences.minimumFontSize==17);
  assert([defaultsBefore isEqual:[[NSUserDefaults standardUserDefaults]dictionaryRepresentation]]);
  WKWebViewConfiguration *after=[WKWebViewConfiguration new];
@@ -114,7 +115,7 @@ int main(int argc,char **argv) { @autoreleasepool {
  assert(enabled(replacement,filterMode)==!filters);
  assert(enabled(replacement,vp9Mode)==vp9);
  assert(after.preferences.minimumFontSize==23);
- assert(enabled(replacement,protectedMode)==originalProtected);
+ if(protectedMode) assert(enabled(replacement,protectedMode)==originalProtected);
  ((void(*)(id,SEL,id))objc_msgSend)(after,@selector(setPreferences:),nil); // Preserve WebKit's lazy creation contract.
  assert(enabled(after.preferences,mode)==(video?YES:nativeVideo));
  assert(enabled(after.preferences,filterMode)==(filters?NO:nativeFilters));
@@ -151,7 +152,7 @@ int main(int argc,char **argv) { @autoreleasepool {
   assert(enabled([WKWebViewConfiguration new].preferences,mode)==(video?YES:nativeVideo));
  assert(enabled([WKWebViewConfiguration new].preferences,filterMode)==(filters?NO:nativeFilters));
  assert(enabled([WKWebViewConfiguration new].preferences,vp9Mode)==(vp9?YES:nativeVp9));
- printf("PASS: video=%d filters=%d vp9=%d; API signatures, Safari-only identity, live/new/copied/nil/replaced preferences, idempotency, protected-content flag, WebGL/GPU-process settings, independent opt-outs, unrelated classes, ephemeral named preferences and pinned hook lifetime\n",video,filters,vp9);
+ printf("PASS: video=%d filters=%d vp9=%d; API signatures, Safari-only identity, live/new/copied/nil/replaced preferences, idempotency, WebGL/GPU-process settings, independent opt-outs, unrelated classes, ephemeral named preferences and pinned hook lifetime (%s)\n",video,filters,vp9,protectedMode ? "protected flag verified" : "protected flag absent");
 }return 0;}
 '''
 

@@ -47,6 +47,8 @@ case "${1:-}" in
     if [ -z "${NULLMOTH_VK_PREFIX:-}" ]; then
       [ "$(stat -f %u "$LIB")" = 0 ] && [ -z "$(find "$LIB" -perm -020 -o -perm -002 2>/dev/null)" ] || die "$LIB is not root-owned and write-protected"
     fi
+    version=$(/usr/bin/plutil -extract ICD.api_version raw -o - "$LIBDIR/nvk_icd.json" 2>/dev/null) || version=1.4.363
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "invalid API version in the driver manifest"
     if [ "${2:-}" = "--with-loader" ]; then
       L=${3:?--with-loader needs the path of libvulkan.1.dylib}
       # file, not lipo: lipo is a stub on a Mac without the Command Line Tools
@@ -61,7 +63,7 @@ case "${1:-}" in
     fi
     no_links; mkdir -p "$DIR"; no_links
     STG=$(stage_dir) || die "no private folder to stage the manifest in"
-    printf '{\n  "file_format_version": "1.0.0",\n  "ICD": {\n    "library_path": "%s",\n    "api_version": "1.3.0"\n  }\n}\n' "$LIB" > "$STG/m.json"
+    printf '{\n  "file_format_version": "1.0.0",\n  "ICD": {\n    "library_path": "%s",\n    "api_version": "%s"\n  }\n}\n' "$LIB" "$version" > "$STG/m.json"
     chmod 644 "$STG/m.json"; mv -f "$STG/m.json" "$MANIFEST" || { rm -rf "$STG"; die "could not install the manifest"; }   # a rename: a loader never sees half a manifest
     rm -rf "$STG"
     echo "installed $MANIFEST" ;;

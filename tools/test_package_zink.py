@@ -43,7 +43,7 @@ class PackageZinkTests(unittest.TestCase):
         self.bundle(self.base / 'Library/GPUBundles/NVMTLDriver.bundle', 'NVMTLDriver')
         for name in ('libvulkan_nouveau.dylib', 'libvulkan.1.4.362.dylib'):
             self.put(self.base / pkg.BASE_RUNTIME / name, b'base runtime')
-        self.put(self.base / pkg.BASE_RUNTIME / 'nvk_icd.json', json.dumps({'ICD': {'library_path': '/Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib'}}).encode())
+        self.put(self.base / pkg.BASE_RUNTIME / 'nvk_icd.json', json.dumps({'ICD': {'library_path': '/Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib', 'api_version': '1.3.0'}}).encode())
         wine = self.base / pkg.BASE_RUNTIME / 'wine'
         frontend = {'schema_version': 1, 'source_files': {name: pkg.base_tools.digest(ROOT/name) for name in (
             'nvk/native-macos/bridge.mm', 'nvk/native-macos/present_worker.h',
@@ -288,7 +288,13 @@ class PackageZinkTests(unittest.TestCase):
             self.assertEqual((self.out / pkg.RUNTIME / name).read_bytes(), (self.zink / name).read_bytes())
         self.assertEqual((self.out / 'licenses/base-notice.txt').read_bytes(), b'keep this notice')
         self.assertEqual(json.loads((self.out / pkg.RUNTIME / 'nvk_icd.json').read_text())['ICD']['library_path'], './libnvk_renderer.dylib')
-        self.assertEqual((self.out / pkg.BASE_RUNTIME / 'nvk_icd.json').read_bytes(), (self.base / pkg.BASE_RUNTIME / 'nvk_icd.json').read_bytes())
+        old_icd = json.loads((self.base / pkg.BASE_RUNTIME / 'nvk_icd.json').read_text())['ICD']
+        driver_icd = json.loads((self.out / pkg.BASE_RUNTIME / 'nvk_icd.json').read_text())['ICD']
+        zink_icd = json.loads((self.out / pkg.RUNTIME / 'nvk_icd.json').read_text())['ICD']
+        self.assertEqual(old_icd['api_version'], '1.3.0')
+        self.assertEqual(driver_icd['library_path'], old_icd['library_path'])
+        self.assertEqual(driver_icd['api_version'], zink_icd['api_version'])
+        self.assertEqual(driver_icd['api_version'], '1.4.363')
         self.assertTrue((self.out/'Optional/NMIntelFB.kext/Contents/MacOS/NMIntelFB').is_file())
         self.assertFalse((self.out/'Library/Extensions/NMIntelFB.kext').exists())
         self.assertFalse(list(self.out.rglob('NMIntelFBVirtual.kext')))

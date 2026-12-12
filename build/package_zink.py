@@ -20,6 +20,7 @@ from package_webkit import stage as stage_webkit
 ROOT = Path(__file__).resolve().parents[1]
 BASE_RUNTIME = Path('Library/GPUBundles/nvmtl')
 RUNTIME = BASE_RUNTIME / 'zink'
+NVK_API_VERSION = '1.4.363'
 ZINK_FILES = ('libnvk_zink_vulkan.dylib', 'libnvk_renderer.dylib', 'NATIVE-BUILD.json', 'libnvk_zink.dylib', 'libnvk_cgl.dylib', 'nvk_zink.h', 'nvk_cgl.h',
               'zink_probe', 'zink_sync_probe', 'zink_native_present_probe', 'cgl_renderer_probe', 'cgl_zink_probe', 'cgl_zink_legacy_probe', 'cgl_iosurface_probe', 'cgl_iosurface_interop_probe', 'obs_zink_policy_probe', 'cgl_zink_window_probe', 'cgl_zink_front_probe', 'cgl-os-build.txt', 'cgl-dispatch-map.json', 'cgl-api-requirements.json', 'ZINK-BUILD.json')
 
@@ -254,6 +255,10 @@ def stage(base, zink, output, components=None, native_gld=False, records=None, w
     with tempfile.TemporaryDirectory(prefix='.zink-package-', dir=output.parent) as temp:
         payload = Path(temp) / 'pkgroot'
         copy_bundle(base, payload)
+        driver_manifest = payload / BASE_RUNTIME / 'nvk_icd.json'
+        driver_icd = json.loads(driver_manifest.read_text())
+        driver_icd['ICD']['api_version'] = NVK_API_VERSION
+        driver_manifest.write_text(json.dumps(driver_icd, indent=2) + '\n')
         bundled_ai = payload / 'ai'
         if bundled_ai.is_symlink() or bundled_ai.is_file():
             bundled_ai.unlink()
@@ -366,7 +371,7 @@ def stage(base, zink, output, components=None, native_gld=False, records=None, w
         (payload/'Optional/INTEL-PANEL-BUILD.json').write_text(json.dumps(panel_identity, indent=2)+'\n')
         # Only the test utility consumes this ICD path. Production Zink opens
         # the private frontend directly, with no process-global loader override.
-        icd = {'file_format_version':'1.0.0','ICD':{'library_path':'./libnvk_renderer.dylib','api_version':'1.4.363'}}
+        icd = {'file_format_version':'1.0.0','ICD':{'library_path':'./libnvk_renderer.dylib','api_version':NVK_API_VERSION}}
         (runtime/'nvk_icd.json').write_text(json.dumps(icd,indent=2)+'\n')
         for name in ('libnvk_zink.dylib', 'libnvk_cgl.dylib', 'libnvk_zink_vulkan.dylib', 'libnvk_renderer.dylib'):
             binary = runtime / name

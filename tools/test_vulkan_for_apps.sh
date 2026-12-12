@@ -13,6 +13,14 @@ arm "install without the driver's NVK library stops and writes nothing" bash -c 
 mkdir -p "$T/lib"; : > "$T/lib/libvulkan_nouveau.dylib"
 arm "install with the library present succeeds" runs --install
 arm "the manifest is valid JSON naming the NVK library" python3 -c "import json; d=json.load(open('$M')); assert d['ICD']['library_path']=='$T/lib/libvulkan_nouveau.dylib' and d['file_format_version']=='1.0.0'"
+arm "an installation without a version manifest uses the bundled NVK version" grep -q '1.4.363' "$M"
+printf '%s\n' '{"ICD":{"api_version":"1.4.401"}}' > "$T/lib/nvk_icd.json"
+arm "the installed driver version is carried into the application manifest" runs --install
+arm "the application manifest advertises the same API version" grep -q '1.4.401' "$M"
+printf '%s\n' '{"ICD":{"api_version":"unexpected"}}' > "$T/lib/nvk_icd.json"
+arm "a malformed advertised version is refused" refuses --install
+arm "a failed registration keeps the previous manifest" grep -q '1.4.401' "$M"
+printf '%s\n' '{"ICD":{"api_version":"1.4.401"}}' > "$T/lib/nvk_icd.json"
 arm "no temporary file is left in the loader folder" bash -c "[ \$(ls -A '$T/prefix/share/vulkan/icd.d' | wc -l) -eq 1 ]"
 arm "installing twice is harmless" runs --install
 arm "status reports it installed" bash -c "bash '$S' --status | grep -q 'manifest: installed'"

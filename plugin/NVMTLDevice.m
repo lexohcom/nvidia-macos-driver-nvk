@@ -3440,7 +3440,7 @@ static BOOL nvmtl_family_answer(NSInteger f, BOOL yes, const char *why)
     h->_dev = self; h->_size = hd.size; h->_used = 0; h->_storage = hd.storageMode; h->_cache = hd.cpuCacheMode; h->_type = hd.type;
     h->_hazard = hd.hazardTrackingMode;
     if (hd.type == MTLHeapTypePlacement) {
-        if (nvmtl_vk_heap_create(hd.size, hd.storageMode == MTLStorageModeShared, &h->_hm)) { nvlog("newHeapWithDescriptor: PLACEMENT %lu bytes FAILED", (unsigned long)hd.size); return nil; }
+        if (nvmtl_vk_heap_create_zeroed(hd.size, hd.storageMode == MTLStorageModeShared, &h->_hm, "placement")) { nvlog("newHeapWithDescriptor: PLACEMENT %lu bytes FAILED", (unsigned long)hd.size); return nil; }
         nvlog("newHeapWithDescriptor: PLACEMENT %lu bytes (%s) -> %p", (unsigned long)hd.size, hd.storageMode == MTLStorageModeShared ? "shared" : "private", (__bridge void *)h);
         return h;
     }

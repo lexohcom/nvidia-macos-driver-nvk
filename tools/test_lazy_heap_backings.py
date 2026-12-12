@@ -35,11 +35,11 @@ enum { MTLStorageModeShared = 0 };
 @implementation NVMTLHeap @end
 static _Atomic uint64_t gHLazyBacked, gHLazyMixed;
 static int create_fail;
-static int nvmtl_vk_heap_create(size_t size, int shared, nvk_heap *out) {
+static int nvmtl_vk_heap_create_zeroed(size_t size, int shared, nvk_heap *out, const char *why) {
+    (void)why;
     (void)shared; if (create_fail) return -1;
     *out=(nvk_heap){ .mem=(void *)(uintptr_t)(size+65536), .size=size }; return 0;
 }
-static void nvmtl_vk_heap_zero(nvk_heap *m, const char *why) { (void)m; (void)why; }
 #define nvlog(...) ((void)0)
 @@ALLOCATOR@@
 int main(void) { @autoreleasepool {

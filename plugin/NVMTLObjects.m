@@ -7729,8 +7729,8 @@ static nvk_heap *nvmtl_heap_mem_for(NVMTLHeap *h, NSUInteger off, NSUInteger len
             const size_t base = (size_t)s0 * h->_lzc, end = (size_t)(s1 + 1) * h->_lzc, top = end < h->_size ? end : h->_size;
             // The caller uses this after unlocking; growing the index must not move it.
             nvk_heap *m = calloc(1, sizeof *m);
-            if (m && !nvmtl_vk_heap_create(top - base, h->_storage == MTLStorageModeShared, m)) {
-                nvmtl_vk_heap_zero(m, h->_storage == MTLStorageModeShared ? "shared slot" : "private slot");
+            const int shared = h->_storage == MTLStorageModeShared;
+            if (m && !nvmtl_vk_heap_create_zeroed(top - base, shared, m, shared ? "shared slot" : "private slot")) {
                 h->_lzm[h->_lzn] = m; h->_lzb[h->_lzn] = base; h->_lzn++;
                 for (uint32_t s = s0; s <= s1; s++) h->_lzo[s] = (uint16_t)h->_lzn;
                 atomic_fetch_add(&gHLazyBacked, top - base);
@@ -7764,12 +7764,11 @@ void nvmtl_heap_back(NVMTLHeap *h, NSUInteger size, int shared) {
             return;
         }
     }
-    if (nvmtl_vk_heap_create(size, shared, &h->_hm)) {
+    if (nvmtl_vk_heap_create_zeroed(size, shared, &h->_hm, shared ? "shared" : "private")) {
         nvlog("heap alias: an automatic %s heap of %lu bytes got no memory of its own - its resources take the legacy fresh path",
               shared ? "shared" : "private", (unsigned long)size);
         return;
     }
-    nvmtl_vk_heap_zero(&h->_hm, shared ? "shared" : "private");
     nvmtl_heap_list_for_loss(h);
     h->_fl = OS_UNFAIR_LOCK_INIT; h->_nfr = 0; h->_cfr = 0; h->_fr = NULL;
     if (nvmtl_heap_grow(h)) { nvmtl_vk_heap_destroy(&h->_hm); nvlog("heap alias: no free list for a %lu-byte heap - legacy path", (unsigned long)size); return; }

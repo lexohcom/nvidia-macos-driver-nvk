@@ -13504,29 +13504,35 @@ static int nvmtl_heap_zero_on(void)
         nvlog("vk: heaps are cleared to zero on creation, as a fresh MTLHeap reads (NVMTL_HEAP_ZERO=%d)", on); }
     return on;
 }
+static VkDeviceSize nvmtl_heap_fill_size(VkDeviceSize size)
+{
+    return (size + 3) & ~(VkDeviceSize)3;
+}
 static uint64_t g_heap_zero_n, g_heap_zero_bytes, g_heap_zero_ns, g_heap_zero_failed;
 int nvmtl_vk_heap_zero(nvk_heap *h, const char *what)
 {
-    if (!nvmtl_heap_zero_on() || g_state != 1 || !h || !h->mem || !h->size) return 0;
+    if (g_state != 1 || !h || !h->mem || !h->size) return -1;
+    if (!nvmtl_heap_zero_on()) return 0;
     const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); const char *how = "host memset";
     if (h->map) memset(h->map, 0, h->size);
     else {
         how = "GPU fill";
-        VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, h->size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL };
+        const VkDeviceSize fill_size = nvmtl_heap_fill_size(h->size);
+        VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, fill_size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL };
         VkBuffer buf = VK_NULL_HANDLE; VkMemoryRequirements mr = {0}; int ok = 0;
         if (pvkCreateBuffer(g_dev, &bci, NULL, &buf) == VK_SUCCESS) {
             pvkGetBufferMemoryRequirements(g_dev, buf, &mr);
-            if ((mr.memoryTypeBits & (1u << h->memtype)) && mr.size <= h->size + nvmtl_buf_guard()
+            if ((mr.memoryTypeBits & (1u << h->memtype)) && mr.size <= fill_size + nvmtl_buf_guard()
                 && pvkBindBufferMemory(g_dev, buf, (VkDeviceMemory)h->mem, 0) == VK_SUCCESS) {
                 nvk_cmdbuf c;
-                if (!nvmtl_vk_cmd_begin(NULL, &c)) {
-                    pvkCmdFillBuffer(c.cb, buf, 0, h->size & ~(VkDeviceSize)3, 0);
+                if (!nvmtl_vk_cmd_begin(NULL, &c) && !c.dead) {
+                    pvkCmdFillBuffer(c.cb, buf, 0, fill_size, 0);
                     VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
                     pvkCmdPipelineBarrier(c.cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
                     ok = nvmtl_vk_submit_wait(&c) == 0;
                 }
             }
-            pvkDestroyBuffer(g_dev, buf, NULL);
+            if (g_state == 1) pvkDestroyBuffer(g_dev, buf, NULL);
         }
         if (!ok) { g_heap_zero_failed++; nvlog("heap zero-fill: %s heap %p of %llu bytes NOT cleared (buffer over its memory refused: type bits 0x%x vs %u, need %llu) - %llu failed so far",
                                                what, h->mem, (unsigned long long)h->size, mr.memoryTypeBits, h->memtype, (unsigned long long)mr.size, (unsigned long long)g_heap_zero_failed); return -1; }
@@ -13545,7 +13551,9 @@ static int nvmtl_vk_heap_create_body(size_t size, int host_visible, nvk_heap *ou
     int mt = memtype(bits, host_visible ? (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (mt < 0) { nvlog("vk: no memory type serves a %s placement heap (bits 0x%x)", host_visible ? "shared" : "private", bits); return -1; }
     VkMemoryAllocateFlagsInfo mafi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, NULL, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0 };
-    VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &mafi, size + nvmtl_buf_guard(), (uint32_t)mt };
+    const VkDeviceSize guard = nvmtl_buf_guard();
+    if (!size || size > UINT64_MAX - 3 || nvmtl_heap_fill_size(size) > UINT64_MAX - guard) return -1;
+    VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &mafi, nvmtl_heap_fill_size(size) + guard, (uint32_t)mt };
     VkDeviceMemory mem = VK_NULL_HANDLE;
     { uint64_t hbud = 0, hused = 0, hfree = 0; int hmeas = 0;
       int hgate = host_visible ? 0 : nvmtl_vk_vram_wall(size, &hfree, &hbud, &hused, &hmeas);
@@ -13578,6 +13586,16 @@ void nvmtl_vk_heap_destroy(nvk_heap *h)
     pvkFreeMemory(g_dev, (VkDeviceMemory)h->mem, NULL); g_alloc_bytes -= h->size;
     if (!h->host_visible) nvmtl_vk_budget_discharge(h->size);   // the biggest single thing we return
     memset(h, 0, sizeof *h);
+}
+int nvmtl_vk_heap_create_zeroed(size_t size, int host_visible, nvk_heap *out, const char *what)
+{
+    if (nvmtl_vk_heap_create(size, host_visible, out)) return -1;
+    if (nvmtl_vk_heap_zero(out, what)) {
+        nvmtl_vk_heap_destroy(out);
+        memset(out, 0, sizeof *out);
+        return -1;
+    }
+    return 0;
 }
 static int placed_ok(const VkMemoryRequirements *mr, const nvk_heap *heap, size_t offset, const char *what)
 {
